@@ -1,0 +1,164 @@
+version: "3.9"
+
+services:
+  postgres-trips:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: tripsdb
+      POSTGRES_USER: trips_user
+      POSTGRES_PASSWORD: trips_pass
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres-trips-data:/var/lib/postgresql/data
+    networks:
+      - carona-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trips_user -d tripsdb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres-auth:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: authdb
+      POSTGRES_USER: auth_user
+      POSTGRES_PASSWORD: auth_pass
+    ports:
+      - "5434:5432"
+    volumes:
+      - postgres-auth-data:/var/lib/postgresql/data
+    networks:
+      - carona-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U auth_user -d authdb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres-sonar:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: sonardb
+      POSTGRES_USER: sonar
+      POSTGRES_PASSWORD: sonar
+    volumes:
+      - postgres-sonar-data:/var/lib/postgresql/data
+    networks:
+      - carona-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sonar -d sonardb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  rabbitmq:
+    image: rabbitmq:3.12-management-alpine
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    networks:
+      - carona-network
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "check_port_connectivity"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+
+  auth-service:
+    build:
+      context: ./auth-service
+      dockerfile: Dockerfile
+    ports:
+      - "8081:8081"
+    depends_on:
+      postgres-auth:
+        condition: service_healthy
+    environment:
+      DB_HOST: postgres-auth
+      DB_NAME: authdb
+      DB_USER: auth_user
+      DB_PASS: auth_pass
+    networks:
+      - carona-network
+
+  users-groups-service:
+    build:
+      context: ./users-groups-service
+      dockerfile: Dockerfile
+    ports:
+      - "8082:8082"
+    depends_on:
+      postgres-auth:
+        condition: service_healthy
+    networks:
+      - carona-network
+
+  trips-charges-service:
+    build:
+      context: ./trips-charges-service
+      dockerfile: Dockerfile
+    ports:
+      - "8083:8083"
+    depends_on:
+      postgres-trips:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      DB_HOST: postgres-trips
+      DB_NAME: tripsdb
+      DB_USER: trips_user
+      DB_PASS: trips_pass
+      RABBITMQ_HOST: rabbitmq
+    networks:
+      - carona-network
+
+  api-gateway:
+    image: nginx:alpine
+    ports:
+      - "80:80"
+    volumes:
+      - ./api-gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - auth-service
+      - users-groups-service
+      - trips-charges-service
+    networks:
+      - carona-network
+
+  sonarqube:
+    image: sonarqube:10.4-community
+    ports:
+      - "9000:9000"
+    environment:
+      SONAR_JDBC_URL: jdbc:postgresql://postgres-sonar:5432/sonardb
+      SONAR_JDBC_USERNAME: sonar
+      SONAR_JDBC_PASSWORD: sonar
+      SONAR_ES_BOOTSTRAP_CHECKS_DISABLE: "true"
+    volumes:
+      - sonarqube-data:/opt/sonarqube/data
+      - sonarqube-logs:/opt/sonarqube/logs
+    depends_on:
+      postgres-sonar:
+        condition: service_healthy
+    networks:
+      - carona-network
+
+volumes:
+  postgres-trips-data:
+  postgres-auth-data:
+  postgres-sonar-data:
+  rabbitmq-data:
+  sonarqube-data:
+  sonarqube-logs:
+
+networks:
+  carona-network:
+    driver: bridge
